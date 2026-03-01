@@ -7,11 +7,32 @@ import { stringEnum } from "../schema/typebox.js";
 import type { AnyAgentTool } from "./common.js";
 import { jsonResult, readNumberParam, readStringParam } from "./common.js";
 
-const OPENCLAWBRAIN_ACTIONS = ["query", "correction", "self_learn", "info"] as const;
+const OPENCLAWBRAIN_METHODS = [
+  "query",
+  "learn",
+  "inject",
+  "maintain",
+  "health",
+  "info",
+  "save",
+  "reload",
+  "correction",
+  "self_learn",
+  "self_correct",
+  "shutdown",
+] as const;
+const OPENCLAWBRAIN_ACTIONS = [...OPENCLAWBRAIN_METHODS, "call"] as const;
 const SELF_LEARN_TYPES = ["CORRECTION", "TEACHING"] as const;
+const OPENCLAWBRAIN_METHOD_SET = new Set<string>(OPENCLAWBRAIN_METHODS);
+
+type OpenClawBrainMethod = (typeof OPENCLAWBRAIN_METHODS)[number];
+type OpenClawBrainAction = (typeof OPENCLAWBRAIN_ACTIONS)[number];
 
 const OpenClawBrainToolSchema = Type.Object({
   action: stringEnum(OPENCLAWBRAIN_ACTIONS),
+  method: Type.Optional(Type.String()),
+  params: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
+  confirm: Type.Optional(Type.String()),
   query: Type.Optional(Type.String()),
   chat_id: Type.Optional(Type.String()),
   top_k: Type.Optional(Type.Number()),
@@ -46,7 +67,7 @@ function buildUnavailableError(socketPath: string, err: unknown): string {
 async function requestOpenClawBrain(params: {
   socketPath: string;
   timeoutMs: number;
-  method: (typeof OPENCLAWBRAIN_ACTIONS)[number];
+  method: OpenClawBrainMethod;
   methodParams: Record<string, unknown>;
 }): Promise<unknown> {
   const { socketPath, timeoutMs, method, methodParams } = params;
@@ -126,18 +147,45 @@ export function createOpenClawBrainTool(options?: {
     label: "OpenClawBrain",
     name: "openclawbrain",
     description:
-      "Query or teach the OpenClawBrain memory graph. Actions: query, correction, self_learn, info.",
+      "Access OpenClawBrain daemon methods. Supports query/learn/inject/maintain/health/info/save/reload/correction/self_learn/self_correct/shutdown plus action=call for validated generic method calls.",
     parameters: OpenClawBrainToolSchema,
     execute: async (_toolCallId, args) => {
       const params = args as Record<string, unknown>;
-      const action = readStringParam(params, "action", { required: true }) as
-        | "query"
-        | "correction"
-        | "self_learn"
-        | "info";
+      const action = readStringParam(params, "action", { required: true }) as OpenClawBrainAction;
 
-      const methodParams: Record<string, unknown> = {};
-      if (action === "query") {
+      const readGenericParams = (): Record<string, unknown> => {
+        const raw = params.params;
+        if (raw === undefined) {
+          return {};
+        }
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+          throw new Error("params must be an object");
+        }
+        return { ...(raw as Record<string, unknown>) };
+      };
+
+      const ensureShutdownConfirm = () => {
+        const confirm = readStringParam(params, "confirm", { allowEmpty: true });
+        if (confirm !== "shutdown") {
+          throw new Error("shutdown requires confirm=shutdown");
+        }
+      };
+
+      let method: OpenClawBrainMethod;
+      let methodParams: Record<string, unknown>;
+      if (action === "call") {
+        const requestedMethod = readStringParam(params, "method", { required: true });
+        if (!OPENCLAWBRAIN_METHOD_SET.has(requestedMethod)) {
+          throw new Error(`method must be one of: ${OPENCLAWBRAIN_METHODS.join(", ")}`);
+        }
+        method = requestedMethod as OpenClawBrainMethod;
+        methodParams = readGenericParams();
+        if (method === "shutdown") {
+          ensureShutdownConfirm();
+        }
+      } else if (action === "query") {
+        method = "query";
+        methodParams = {};
         methodParams.query = readStringParam(params, "query", { required: true });
         const chatId = readStringParam(params, "chat_id");
         const topK = readNumberParam(params, "top_k", { integer: true });
@@ -148,6 +196,8 @@ export function createOpenClawBrainTool(options?: {
           methodParams.top_k = topK;
         }
       } else if (action === "correction") {
+        method = "correction";
+        methodParams = {};
         methodParams.chat_id = readStringParam(params, "chat_id", { required: true });
         methodParams.outcome = readNumberParam(params, "outcome") ?? -1;
         const content = readStringParam(params, "content");
@@ -159,6 +209,8 @@ export function createOpenClawBrainTool(options?: {
           methodParams.lookback = lookback;
         }
       } else if (action === "self_learn") {
+        method = "self_learn";
+        methodParams = {};
         methodParams.content = readStringParam(params, "content", { required: true });
         methodParams.outcome = readNumberParam(params, "outcome", { required: true });
         const firedIds = readStringParam(params, "fired_ids");
@@ -172,20 +224,52 @@ export function createOpenClawBrainTool(options?: {
           }
           methodParams.type = type;
         }
+      } else if (action === "self_correct") {
+        method = "self_correct";
+        methodParams = {};
+        const content = readStringParam(params, "content");
+        const outcome = readNumberParam(params, "outcome");
+        const lookback = readNumberParam(params, "lookback", { integer: true });
+        if (content) {
+          methodParams.content = content;
+        }
+        if (outcome !== undefined) {
+          methodParams.outcome = outcome;
+        }
+        if (lookback !== undefined) {
+          methodParams.lookback = lookback;
+        }
+      } else if (
+        action === "learn" ||
+        action === "inject" ||
+        action === "maintain" ||
+        action === "health" ||
+        action === "info" ||
+        action === "save" ||
+        action === "reload"
+      ) {
+        method = action;
+        methodParams = readGenericParams();
+      } else if (action === "shutdown") {
+        ensureShutdownConfirm();
+        method = "shutdown";
+        methodParams = readGenericParams();
+      } else {
+        throw new Error("Unknown action");
       }
 
       try {
         const result = await requestOpenClawBrain({
           socketPath,
           timeoutMs,
-          method: action,
+          method,
           methodParams,
         });
         return jsonResult(result);
       } catch (err) {
         return jsonResult({
           ok: false,
-          action,
+          action: method,
           error: buildUnavailableError(socketPath, err),
         });
       }
