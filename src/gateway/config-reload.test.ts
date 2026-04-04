@@ -187,6 +187,21 @@ describe("buildGatewayReloadPlan", () => {
     expect(plan.noopPaths).toContain("gateway.remote.url");
   });
 
+  it("treats plugin install timestamps as no-op", () => {
+    const plan = buildGatewayReloadPlan([
+      "plugins.installs.openclawbrain.resolvedAt",
+      "plugins.installs.openclawbrain.installedAt",
+    ]);
+    expect(plan.restartGateway).toBe(false);
+    expect(plan.hotReasons).toEqual([]);
+    expect(plan.noopPaths).toEqual(
+      expect.arrayContaining([
+        "plugins.installs.openclawbrain.resolvedAt",
+        "plugins.installs.openclawbrain.installedAt",
+      ]),
+    );
+  });
+
   it("treats secrets config changes as no-op for gateway restart planning", () => {
     const plan = buildGatewayReloadPlan(["secrets.providers.default.path"]);
     expect(plan.restartGateway).toBe(false);

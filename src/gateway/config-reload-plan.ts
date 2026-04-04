@@ -34,6 +34,8 @@ type ReloadAction =
 const BASE_RELOAD_RULES: ReloadRule[] = [
   { prefix: "gateway.remote", kind: "none" },
   { prefix: "gateway.reload", kind: "none" },
+  { prefix: "plugins.installs.*.resolvedAt", kind: "none" },
+  { prefix: "plugins.installs.*.installedAt", kind: "none" },
   {
     prefix: "gateway.channelHealthCheckMinutes",
     kind: "hot",
@@ -104,6 +106,10 @@ const BASE_RELOAD_RULES_TAIL: ReloadRule[] = [
 let cachedReloadRules: ReloadRule[] | null = null;
 let cachedRegistry: ReturnType<typeof getActivePluginRegistry> | null = null;
 
+function escapeRegex(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 function listReloadRules(): ReloadRule[] {
   const registry = getActivePluginRegistry();
   if (registry !== cachedRegistry) {
@@ -136,6 +142,16 @@ function listReloadRules(): ReloadRule[] {
 
 function matchRule(path: string): ReloadRule | null {
   for (const rule of listReloadRules()) {
+    if (rule.prefix.includes("*")) {
+      const pattern = rule.prefix
+        .split(".")
+        .map((segment) => (segment === "*" ? "[^.]+" : escapeRegex(segment)))
+        .join("\\.");
+      if (new RegExp(`^${pattern}(?:\\.|$)`).test(path)) {
+        return rule;
+      }
+      continue;
+    }
     if (path === rule.prefix || path.startsWith(`${rule.prefix}.`)) {
       return rule;
     }
